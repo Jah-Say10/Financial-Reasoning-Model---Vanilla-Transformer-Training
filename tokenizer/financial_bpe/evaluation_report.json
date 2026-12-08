@@ -1,0 +1,14 @@
+{
+    "files": 2380,
+    "records": 87062,
+    "valid_records": 73735,
+    "skipped_records": 13327,
+    "total_tokens": 103567779,
+    "total_words": 63616711,
+    "total_chars": 388140946,
+    "avg_tokens": 1404.5945480436699,
+    "chars_per_token": 3.7476998130856893,
+    "tokens_per_word": 1.627996439488989,
+    "unique_tokens": 11915,
+    "vocabulary_size": 12000
+}
