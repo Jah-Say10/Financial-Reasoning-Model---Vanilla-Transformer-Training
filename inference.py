@@ -23,13 +23,12 @@ TOKENIZER_PATH = (
     "tokenizer/financial_bpe/tokenizer.json"
 )
 
-MAX_NEW_TOKENS = 300
+MAX_NEW_TOKENS = 200
 
 TEMPERATURE = 0.8
 
 TOP_K = 50
 
-# Stop generation at EOS
 STOP_ON_EOS = True
 
 
@@ -47,7 +46,7 @@ BOS_ID = tokenizer.token_to_id("[BOS]")
 
 
 # ==========================================
-# LOAD CHECKPOINT
+# LOAD MODEL
 # ==========================================
 
 checkpoint = torch.load(
@@ -79,25 +78,16 @@ print(
     f"{model.count_parameters():,}"
 )
 
-print(
-    "Training epoch:",
-    checkpoint["epoch"]
-)
+print("Training epoch:", checkpoint["epoch"])
 
 print(
     "Validation loss:",
     checkpoint["validation_loss"]
 )
 
-print(
-    "Vocabulary:",
-    config.vocab_size
-)
+print("Vocabulary:", config.vocab_size)
 
-print(
-    "Context length:",
-    config.max_seq_len
-)
+print("Context length:", config.max_seq_len)
 
 
 # ==========================================
@@ -139,11 +129,109 @@ BLOCKED_TOKEN_IDS = get_blocked_token_ids()
 
 
 # ==========================================
-# TEXT GENERATION
+# TOKENIZATION
+# ==========================================
+
+def encode_prompt(prompt):
+
+    if not prompt.strip():
+        raise ValueError("Prompt cannot be empty.")
+
+    encoded = tokenizer.encode(prompt)
+
+    if not encoded.ids:
+        raise ValueError("Prompt produced no tokens.")
+
+    input_ids = torch.tensor(
+        [encoded.ids],
+        dtype=torch.long,
+        device=DEVICE
+    )
+
+    if input_ids.shape[1] > config.max_seq_len:
+
+        raise ValueError(
+            "Prompt exceeds model context length."
+        )
+
+    return input_ids
+
+
+# ==========================================
+# NEXT TOKEN PREDICTION
 # ==========================================
 
 @torch.no_grad()
-def generate(
+def predict_next_token(
+    prompt,
+    top_k=10
+):
+
+    input_ids = encode_prompt(prompt)
+
+    # Forward pass
+    logits = model(input_ids)
+
+    # Get logits for the final position
+    next_token_logits = logits[:, -1, :].clone()
+
+    # Block unwanted special tokens
+    if BLOCKED_TOKEN_IDS:
+
+        next_token_logits[
+            :, BLOCKED_TOKEN_IDS
+        ] = float("-inf")
+
+    # Calculate probabilities
+    probabilities = torch.softmax(
+        next_token_logits,
+        dim=-1
+    )
+
+    # Get top-k predictions
+    k = min(
+        top_k,
+        probabilities.size(-1)
+    )
+
+    top_probs, top_ids = torch.topk(
+        probabilities,
+        k=k,
+        dim=-1
+    )
+
+    predictions = []
+
+    for probability, token_id in zip(
+        top_probs[0],
+        top_ids[0]
+    ):
+
+        token_id = token_id.item()
+
+        token_text = tokenizer.decode(
+            [token_id]
+        )
+
+        predictions.append({
+
+            "token_id": token_id,
+
+            "token": token_text,
+
+            "probability": probability.item()
+
+        })
+
+    return predictions
+
+
+# ==========================================
+# AUTOREGRESSIVE TEXT GENERATION
+# ==========================================
+
+@torch.no_grad()
+def generate_text(
     prompt,
     max_new_tokens=MAX_NEW_TOKENS,
     temperature=TEMPERATURE,
@@ -160,41 +248,28 @@ def generate(
             "max_new_tokens must be positive."
         )
 
-    # Tokenize prompt
-    encoded = tokenizer.encode(
-        prompt
-    )
-
-    input_ids = torch.tensor(
-        [encoded.ids],
-        dtype=torch.long,
-        device=DEVICE
-    )
-
-    if input_ids.shape[1] == 0:
-        raise ValueError("Prompt cannot be empty.")
-
-    if input_ids.shape[1] > config.max_seq_len:
-
-        raise ValueError(
-            "Prompt exceeds the model context length."
-        )
+    input_ids = encode_prompt(prompt)
 
     prompt_length = input_ids.shape[1]
 
     # ======================================
-    # AUTOREGRESSIVE GENERATION
+    # GENERATION LOOP
     # ======================================
 
     for _ in range(max_new_tokens):
 
+        # Keep context within model limits
         context = input_ids[
             :, -config.max_seq_len:
         ]
 
+        # Forward pass
         logits = model(context)
 
-        next_token_logits = logits[:, -1, :].clone()
+        # Final token logits
+        next_token_logits = logits[
+            :, -1, :
+        ].clone()
 
         # Temperature
         next_token_logits = (
@@ -239,7 +314,7 @@ def generate(
             num_samples=1
         )
 
-        # Append token
+        # Append generated token
         input_ids = torch.cat(
             [input_ids, next_token],
             dim=1
@@ -268,138 +343,128 @@ def generate(
 
 
 # ==========================================
-# FINANCIAL PROMPTS
+# MODE 1: TEXT GENERATION
 # ==========================================
 
-PROMPTS = {
-
-    "financial_analysis": """
-Analyze the following financial information.
-
-Explain the financial performance, profitability,
-liquidity, solvency and operational efficiency.
-
-Use financial terminology and show relevant formulas.
-
-Financial data:
-
-Revenue: 3,000,000 USD
-Cost of goods sold: 1,500,000 USD
-Operating income: 900,000 USD
-Interest expense: 50,000 USD
-Net income: 637,500 USD
-
-Balance sheet:
-
-Current assets: 900,000 USD
-Current liabilities: 300,000 USD
-Total assets: 2,000,000 USD
-Total liabilities: 700,000 USD
-Shareholders equity: 1,300,000 USD
-Cash and equivalents: 300,000 USD
-Inventory: 300,000 USD
-
-Financial analysis:
-""",
-
-    "financial_ratios": """
-Explain how to calculate and interpret the following
-financial ratios:
-
-1. Current ratio
-2. Quick ratio
-3. Debt-to-equity ratio
-4. Return on Assets (ROA)
-5. Return on Equity (ROE)
-6. Net profit margin
-7. Gross profit margin
-
-Provide formulas, calculations and interpretations.
-
-Financial analysis:
-""",
-
-    "financial_accounting": """
-Explain the difference between assets, liabilities,
-shareholders equity, revenue and expenses.
-
-Discuss how these elements interact in a company's
-balance sheet and income statement.
-
-Financial accounting explanation:
-""",
-
-    "financial_forecasting": """
-Explain the methodology for preparing a financial
-forecast for a manufacturing company.
-
-Discuss revenue projections, operating expenses,
-working capital, capital expenditures and cash flow.
-
-Financial forecasting methodology:
-"""
-}
-
-
-# ==========================================
-# INTERACTIVE INFERENCE
-# ==========================================
-
-def interactive_mode():
+def text_generation_mode():
 
     print("\n================================")
-    print("FINANCIAL LANGUAGE MODEL")
+    print("PRETRAINED TEXT GENERATION")
     print("================================")
 
-    print("Enter a financial question.")
-    print("Type 'exit' to quit.")
+    print("Enter a text prefix.")
+    print("The model will continue the text.")
+    print("Type 'exit' to return.")
 
     while True:
 
-        print("\n")
-
-        prompt = input("You: ").strip()
+        prompt = input("\nText prefix: ").strip()
 
         if prompt.lower() in ["exit", "quit"]:
-
-            print("Goodbye!")
             break
 
         if not prompt:
             continue
 
-        print("\nGenerating response...\n")
+        print("\nGenerating...\n")
 
-        result = generate(
-            prompt=prompt,
-            max_new_tokens=MAX_NEW_TOKENS,
-            temperature=TEMPERATURE,
-            top_k=TOP_K
+        result = generate_text(
+            prompt=prompt
         )
 
-        print("Financial Model:")
+        print("Generated continuation:")
+        print("--------------------------------")
 
-        print(result)
+        print(prompt + result)
+
+        print("--------------------------------")
 
 
 # ==========================================
-# MAIN
+# MODE 2: NEXT TOKEN PREDICTION
 # ==========================================
+
+def next_token_mode():
+
+    print("\n================================")
+    print("NEXT TOKEN PREDICTION")
+    print("================================")
+
+    print("Enter a text prefix.")
+    print("The model will predict the next tokens.")
+    print("Type 'exit' to return.")
+
+    while True:
+
+        prompt = input("\nText prefix: ").strip()
+
+        if prompt.lower() in ["exit", "quit"]:
+            break
+
+        if not prompt:
+            continue
+
+        predictions = predict_next_token(
+            prompt=prompt,
+            top_k=10
+        )
+
+        print("\nTop next-token predictions:")
+        print("--------------------------------")
+
+        for index, prediction in enumerate(
+            predictions,
+            start=1
+        ):
+
+            print(
+                f"{index:2d}. "
+                f"Token: {repr(prediction['token']):20s} "
+                f"Probability: "
+                f"{prediction['probability'] * 100:.4f}%"
+            )
+
+        print("--------------------------------")
+
+
+# ==========================================
+# MAIN MENU
+# ==========================================
+
+def main():
+
+    while True:
+
+        print("\n================================")
+        print("FINANCIAL TRANSFORMER")
+        print("PRETRAINING INFERENCE")
+        print("================================")
+
+        print("1. Text Generation")
+        print("2. Next Token Prediction")
+        print("3. Exit")
+
+        choice = input("\nSelect mode: ").strip()
+
+        if choice == "1":
+
+            text_generation_mode()
+
+        elif choice == "2":
+
+            next_token_mode()
+
+        elif choice == "3":
+
+            print("\nGoodbye!")
+
+            break
+
+        else:
+
+            print("\nInvalid selection.")
+
 
 if __name__ == "__main__":
 
-    print("\n========== INFERENCE TEST ==========\n")
-
-    prompt = PROMPTS["financial_analysis"]
-
-    result = generate(prompt)
-
-    print("Prompt:")
-    print(prompt)
-
-    print("\n========== MODEL OUTPUT ==========\n")
-
-    print(result)
-
-    # Uncomment for interactive questions
-    # interactive_mode()
+    main()
