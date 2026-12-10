@@ -9,7 +9,13 @@ KEEPS   : title, abstract, introduction, literature review, methodology,
 REMOVES : reference lists, author names, affiliations, copyright/licence
           notices, page numbers, running headers/footers, table of contents,
           acknowledgements, funding statements, publisher info, repeated
-          abstracts / duplicated paragraphs, extraction noise.
+          abstracts / duplicated paragraphs, extraction noise, and (inside the text):
+            - in-text citations of any kind: (Richard, 2007), [12], Smith et al. (2010) ...
+            - section / list / equation numbering: "2.2. Data" -> "Data", "(i)", "(3)"
+            - table / figure / section references and captions, numeric table rows
+            - links, DOIs, e-mails
+            - paper phrases: "This paper examines...", "The rest of the paper is organized as
+              follows", "We thank...", "In this paper, we show that X" -> "X", future-research lines
 
 Input record  : {"url","text","n_words","source","lang","lang_confidence",
                  "page","source_type","text_hash", ...}
@@ -244,6 +250,394 @@ def strip_front_matter(lines):
 
 
 # --------------------------------------------------------------------------
+# Prose scrubbing: citations, links, numbering, table/figure refs, paper phrases
+# --------------------------------------------------------------------------
+YEAR_RE = r"(?:1[89]|20)\d{2}[a-z]?"
+NAMEWORD = r"[A-ZÀ-Ý][A-Za-zÀ-ÿ'’\-]+"
+STOPCAP = (r"(?:In|On|As|By|See|From|This|These|That|Those|However|Moreover|Furthermore|Thus|Hence|Therefore|"
+           r"But|And|Also|While|Although|Since|For|With|Following|According|Compared|Similar|Consistent|Unlike|"
+           r"Using|Based|Both|Several|Many|Some|Most|Other|Recent|Earlier|Previous|Similarly|Then|When|Where|If|"
+           r"It|Its|We|Our|At|To|Of|An|A|One|Two|Three|Such|Given|After|Before|During|Between|Among|Within|"
+           r"Without|Under|Over|Across|Despite|Because|Whereas|Yet|So|Or|Nor|Not|No|Each|Every|All|Any|The|"
+           r"Overall|Indeed|Finally|First|Second|Third|Instead|Rather|Still|Even|Only|Here|There|Their|His|Her)")
+NAMES = (rf"(?:The\s+)?(?!{STOPCAP}\b){NAMEWORD}(?:\s+[A-Z]\.){{0,2}}"
+         rf"(?:(?:\s*(?:,|and|&|et|und|y)\s+|\s+(?:of|on|for|de|du|des|von|van)\s+|\s+|-)(?!{STOPCAP}\b){NAMEWORD}){{0,5}}"
+         rf"(?:\s+et\s+al\.?)?(?:['’]s)?")
+YG = (rf"\(\s*{YEAR_RE}(?:\s*[,;/–\-]\s*(?:{YEAR_RE}|pp?\.\s*\d+(?:\s*[–\-]\s*\d+)?|[a-z]\b|\d+))*\s*\)")
+NARR = rf"{NAMES}\s*{YG}"
+NARR_LIST = rf"{NARR}(?:\s*(?:,|and|&|et)\s*{NARR})*"
+VERBS = (r"(?:show|shows|showed|shown|find|finds|found|argue|argues|argued|document|documents|documented|"
+         r"demonstrate|demonstrates|demonstrated|note|notes|noted|report|reports|reported|suggest|suggests|"
+         r"suggested|claim|claims|claimed|propose|proposes|proposed|observe|observes|observed|conclude|"
+         r"concludes|concluded|estimate|estimates|estimated|point out|points out|pointed out|stress|stresses|"
+         r"stressed|emphasi[sz]es?|emphasi[sz]ed|maintain|maintains|maintained|contend|contends|posit|posits|"
+         r"state|states|stated|assert|asserts|explain|explains|explained|predict|predicts|predicted|establish|"
+         r"establishes|established|highlight|highlights|highlighted|confirm|confirms|confirmed|reveal|reveals|"
+         r"revealed|indicate|indicates|indicated|assume|assumes|assumed|define|defines|defined|view|views|"
+         r"viewed|see|sees|saw|discuss|discusses|discussed|describe|describes|described|put it|puts it)")
+
+NAMES_CORE = (rf"(?!{STOPCAP}\b){NAMEWORD}(?:\s+[A-Z]\.){{0,2}}"
+              rf"(?:(?:\s*(?:,|and|&|et|und|y)\s+|\s+(?:of|on|for|de|du|des|von|van)\s+|\s+|-)(?!{STOPCAP}\b){NAMEWORD}){{0,5}}")
+_NOT_WORD = (r"(?!(?:the|a|an|this|that|these|those|is|are|was|were|has|have|had|to|of|in|on|for|with|and|or|but|"
+             r"which|who|can|may|will|would|should|could|also|examine|examines|examined|study|studies|studied|use|"
+             r"uses|used|apply|applies|applied|test|tests|tested|investigate|investigates|investigated|analy[sz]e|"
+             r"analy[sz]es|analy[sz]ed|explore|explores|explored|compare|compares|compared)\b|"
+             rf"{VERBS}\b)")
+_NOUNS = (r"(?:models?|theorem|approach|framework|index|test|regression|method|estimator|criterion|ratio|formula|"
+          r"equation|rule|curve|puzzle|paradox|hypothesis|specification|decomposition|filter|principle|statistic|"
+          r"distribution|algorithm|metric|proxy|definition|classification|taxonomy|approximation|proposition|lemma|"
+          r"inequality)")
+MODEL_NOUN = re.compile(
+    rf"(?:(?P<det>\b(?:[Tt]he|an?)\s+)(?P<n>{NAMES_CORE})|(?P<n2>{NAMES_CORE}['’]s))\s*{YG}\s+"
+    rf"(?P<noun>(?:{_NOT_WORD}[A-Za-z\-]+\s+){{0,2}}{_NOUNS})\b")
+INST_WORDS = (r"(?:Committee|Bank|Banks|Fund|IMF|OECD|BIS|ECB|Commission|Board|Reserve|Authority|Agency|Council|"
+              r"Union|Institute|Ministry|Department|Association|Foundation|Nations|Forum|Treasury|Organi[sz]ation|"
+              r"WTO|WHO|UNCTAD|UNDP|UN|EU|FSB|IOSCO|IAIS|BCEAO|Basel|FATF|Government|Parliament|Congress|Group)")
+INST_START = re.compile(
+    rf"^(?P<n>(?:The\s+)?(?:{NAMEWORD}\s+){{0,4}}{INST_WORDS}"
+    rf"(?:\s+(?:of|on|for|and|the)\s+[A-Z]\w+(?:\s+[A-Z]\w+){{0,3}})*)\s*{YG}")
+LEAD_IN = re.compile(
+    rf"^(?:(?:According to|As (?:argued|noted|shown|documented|pointed out|discussed|described|reported|found|"
+    rf"suggested|stated|observed|demonstrated|emphasi[sz]ed|highlighted|explained) by|Following|Consistent with|"
+    rf"In line with|Building (?:up)?on|Like|Unlike|Similar to|In the spirit of|Drawing on|In|See|Per)\s+"
+    rf"{NARR_LIST}\s*,?\s*|As\s+{NARR_LIST}\s+(?:also\s+)?(?:note[sd]?|argue[sd]?|show(?:s|ed|n)?|"
+    rf"document(?:s|ed)?|point(?:s|ed)? out|observe[sd]?|suggest(?:s|ed)?|explain(?:s|ed)?|demonstrate[sd]?|"
+    rf"find|finds|found|state[sd]?|emphasi[sz]e[sd]?|highlight(?:s|ed)?|put(?:s)? it|discuss(?:es|ed)?|"
+    rf"describe[sd]?|report(?:s|ed)?)\s*,?\s*)")
+SUBJ_THAT = re.compile(rf"^{NARR_LIST}\s*,?\s*(?:also\s+)?{VERBS}\s+that\s+")
+AS_MID = re.compile(rf",?\s*\bas\s+{NARR_LIST}\s+(?:note[sd]?|argue[sd]?|show(?:s|ed|n)?|document(?:s|ed)?|"
+                    r"point(?:s|ed)? out|observe[sd]?|suggest(?:s|ed)?|explain(?:s|ed)?|demonstrate[sd]?|"
+                    r"find|finds|found|state[sd]?|discuss(?:es|ed)?|describe[sd]?|report(?:s|ed)?)\b")
+AS_VERBED_BY = re.compile(
+    rf",?\s*\b(?:(?:is|are|was|were|been|be|being)\s+)?(?:as\s+)?(?:documented|shown|noted|argued|discussed|described|reported|found|suggested|stated|"
+    rf"observed|demonstrated|emphasi[sz]ed|highlighted|proposed|developed|introduced|defined|pioneered|"
+    rf"advocated|popularized|analy[sz]ed|studied|examined|explored|estimated|used|applied)\s+(?:by|in)\s+{NARR_LIST}")
+MID = re.compile(
+    rf",?\s*(?:\b(?:as|see|cf\.|following|consistent with|in line with|in accordance with|according to|compare|"
+    rf"unlike|like|similar to|contrary to|building on|by|from|in|per|of|and|or|with|to|than|using)\s+)?{NARR_LIST}")
+ETAL = re.compile(rf"(?:,\s*)?(?:\b(?:by|from|in|and|of|with|than)\s+)?{NAMEWORD}\s+et\s+al\.?(?:['’]s)?")
+LEAD_NARR_START = re.compile(rf"^\s*{NARR_LIST}")
+
+MONTHS = {"january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+          "november", "december", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov",
+          "dec", "spring", "summer", "fall", "autumn", "winter"}
+LOWER_OK = {"and", "&", "et", "de", "du", "des", "von", "van", "der", "del", "la", "le", "of", "on", "for", "the",
+            "in", "a", "al", "y", "und", "e.g", "eg", "i.e", "ie", "see", "cf", "also", "vs", "versus", "example",
+            "review", "compare", "by", "with", "from", "among", "per", "at", "to", "pp", "p", "chap", "ch", "ed",
+            "eds", "forthcoming", "mimeo", "unpublished", "mimeographed", "processed", "draft", "press", "nd",
+            "n.d", "but", "or", "generally", "especially", "esp", "for", "a", "an", "surveys", "survey", "overview",
+            "discussion", "among", "others", "inter", "alia", "e", "g", "i", "etc"}
+
+
+def is_citation_paren(inner: str) -> bool:
+    if not re.search(rf"\b{YEAR_RE}\b|\bn\.d\.|forthcoming|in press", inner):
+        return False
+    if re.search(r"\b[A-Z]\d\b|\bQ[1-4]\b|\bH[12]\b", inner):
+        return False
+    caps = 0
+    for t in re.findall(r"[A-Za-zÀ-ÿ'’\-\.]+|\d+", inner):
+        tl = t.lower().strip(".")
+        if re.fullmatch(YEAR_RE, t) or t.isdigit() or not tl:
+            continue
+        if tl in MONTHS:
+            return False
+        if tl in LOWER_OK:
+            continue
+        if t[0].isupper():
+            caps += 1
+            continue
+        return False
+    return caps >= 1
+
+
+PAREN = re.compile(r"\(([^()]{1,220})\)")
+BRACK = re.compile(r"\[([^\[\]]{1,140})\]")
+NUMCITE = re.compile(r"^\s*\d{1,3}(?:\s*[,–\-]\s*\d{1,3})*\s*(?:,\s*(?:pp?\.|chap\.)\s*\d+(?:[–\-]\d+)?)?\s*$")
+FOOTMARK = re.compile(r"(?<=[a-z]{2}[.,;])\d{1,2}(?=\s+[A-Z]|\s*$)")
+
+
+def strip_parenthetical(s):
+    s = PAREN.sub(lambda m: "" if is_citation_paren(m.group(1)) else m.group(0), s)
+    s = BRACK.sub(lambda m: "" if NUMCITE.match(m.group(1)) or is_citation_paren(m.group(1)) else m.group(0), s)
+    s = re.sub(r"[¹²³⁴⁵⁶⁷⁸⁹⁰]+", "", s)
+    return FOOTMARK.sub("", s)
+
+
+def cap(s):
+    s = s.lstrip(" ,;:-–—")
+    for i, c in enumerate(s):
+        if c.isalpha():
+            return s[:i] + c.upper() + s[i + 1:] if c.islower() else s
+        if c.isdigit():
+            return s
+    return s
+
+
+def strip_narrative(s):
+    """Remove 'Smith (2010)' style citations. Returns None if the sentence cannot survive."""
+    if not re.search(rf"\(\s*{YEAR_RE}|\bet al\b", s):
+        return s
+    s = MODEL_NOUN.sub(lambda m: (m.group("det") or "") + (m.group("n") or m.group("n2")) + " " + m.group("noun"), s)
+    s = LEAD_IN.sub("", s, count=1)
+    s = cap(s)
+    s = SUBJ_THAT.sub("", s, count=1)
+    s = cap(s)
+    s = INST_START.sub(lambda m: m.group("n"), s, count=1)     # 'The Basel Committee (2010) introduced...' keeps the institution
+    m = LEAD_NARR_START.match(s)
+    if m:                                              # sentence is *about* a cited study
+        rest = s[m.end():].lstrip(" ,")
+        first = rest.split()[0] if rest else ""
+        if not re.fullmatch(r"[a-z]+", first):
+            return None
+        subj = "One study" if first.endswith("s") and not first.endswith("ss") else "Researchers"
+        s = f"{subj} {rest}"
+    s = AS_MID.sub("", s)
+    s = AS_VERBED_BY.sub("", s)
+    s = MID.sub("", s)
+    s = ETAL.sub("", s)
+    return s
+
+
+# ---- links -------------------------------------------------------------------
+URL_RE = re.compile(
+    r"(?:(?:https?|ftp)://|www\.)[^\s<>\"]+?(?=[.,;:)\]]*(?:\s|$))|"
+    r"\b(?:doi:\s*)?10\.\d{4,9}/[^\s<>\"]+?(?=[.,;:)\]]*(?:\s|$))|"
+    r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b|"
+    r"\b[\w-]+\.(?:com|org|net|edu|gov|int|io)(?:/[^\s<>\"]*?)?(?=[.,;:)\]]*(?:\s|$))", re.I)
+
+# ---- table / figure / section / equation references ---------------------------
+TBL_ID = r"(?:[A-Z]\.?)?\d+[A-Za-z]?(?:[.\-–]\d+)*"
+REF_WORD = (r"(?:Tables?|Figures?|Figs?\.|Panels?|Charts?|Exhibits?|Graphs?|Appendix|Appendices|Sections?|"
+            r"Subsections?|Chapters?|Equations?|Eqs?\.)")
+TBL_PAREN = re.compile(
+    rf"\s*\((?:(?:see|cf\.?|e\.g\.,?|also|compare)\s+)*{REF_WORD}\s+\(?{TBL_ID}\)?"
+    rf"(?:\s*(?:,|and|&|-|–|to)\s*(?:{REF_WORD}\s+)?\(?{TBL_ID}\)?)*(?:[^()]{{0,40}})?\)")
+TBL_ASSHOWN = re.compile(
+    rf",?\s*(?:as|which is|what is)\s+(?:also\s+)?(?:shown|reported|illustrated|depicted|presented|documented|"
+    rf"summari[sz]ed|displayed|seen|detailed|described|discussed|explained|indicated|evident|visible|plotted|"
+    rf"tabulated)\s+(?:in|by|on|from)\s+{REF_WORD}\s+\(?{TBL_ID}\)?(?:\s*(?:,|and|&)\s*\(?{TBL_ID}\)?)*")
+TBL_SEE = re.compile(rf",?\s*\b(?:see|refer to|cf\.)\s+{REF_WORD}\s+\(?{TBL_ID}\)?")
+SEC_REF = re.compile(
+    rf",?\s*(?:\b(?:in|of|from|to|see|within|per|and|cf\.)\s+)?\b(?:Sections?|Subsections?|Chapters?|Appendix|"
+    rf"Appendices)\s+{TBL_ID}\b")
+TBL_BARE = re.compile(rf"\b(?P<w>Tables?|Figures?|Figs?\.|Panels?|Charts?|Exhibits?|Graphs?|Equations?|Eqs?\.)\s+\(?{TBL_ID}\)?"
+                      rf"(?:\s*(?:,|and|&)\s*\(?{TBL_ID}\)?)*")
+EQ_BARE = re.compile(r"\b(?:in|from|into|using|see|of|to|by)\s+\((\d{1,2}(?:\.\d{1,2})?)\)")
+TBL_START = re.compile(
+    rf"^\s*(?:{REF_WORD}\s+{TBL_ID}\b|Panels?\s+[A-Z]\b)")
+ROADMAP_SEC = re.compile(
+    r"\bSections?\s+(?:\d+|[IVX]+)\b.{0,100}\b(?:describes?|presents?|discusses?|reports?|concludes?|provides?|"
+    r"outlines?|introduces?|reviews?|contains?|summari[sz]es?|offers?|turns? to|examines?|analy[sz]es?|explains?)\b")
+
+
+def strip_refs(s):
+    s = TBL_PAREN.sub("", s)
+    s = TBL_ASSHOWN.sub("", s)
+    s = TBL_SEE.sub("", s)
+    s = SEC_REF.sub("", s)
+
+    def word(m):
+        w = m.group("w").lower()
+        return "the equation" if w.startswith("eq") else "the table" if w.startswith("tab") else "the figure"
+
+    s = TBL_BARE.sub(word, s)
+    s = EQ_BARE.sub("", s)
+    s = re.sub(r"\b(the)\s+(?:the)\b", r"\1", s, flags=re.I)
+    return s
+
+
+# ---- meta / "paper phrases" ------------------------------------------------------
+LEAD_STRIPS = [re.compile(p, re.I) for p in [
+    r"^(?:In|Within|Throughout|Across|Throughout)\s+(?:this|the present|the current|our)\s+"
+    r"(?:paper|article|study|work|chapter|thesis|section|research|analysis)\s*,?\s*",
+    r"^(?:(?:Overall|Importantly|Interestingly|Notably|Specifically|Empirically|Additionally|Also|Moreover|"
+    r"Furthermore|In particular|First|Second|Third|Finally),?\s+)?(?:we|I)\s+(?:also\s+|further\s+|then\s+|"
+    r"consistently\s+|robustly\s+)?(?:find|found|show|showed|shown|document|documented|demonstrate|demonstrated|"
+    r"argue|argued|conclude|concluded|observe|observed|report|reported|establish|established|confirm|confirmed|"
+    r"obtain|obtained|note|noted|highlight|highlighted|emphasi[sz]e|emphasi[sz]ed|stress|stressed|prove|proved|"
+    r"derive|derived)\s+that\s+",
+    r"^(?:Our|The|These|This)\s+(?:main |key |empirical |baseline |regression |theoretical |overall |preliminary |"
+    r"central |principal )?(?:results?|findings?|estimates?|evidence|analysis|simulations?|calculations?)\s+"
+    r"(?:also\s+)?(?:show|suggest|indicate|reveal|demonstrate|imply|confirm|document|support|illustrate|"
+    r"highlight|point to)s?\s+that\s+",
+    r"^To (?:the best of )?(?:our|my) knowledge,?\s*",
+]]
+BEST_KNOWLEDGE = re.compile(r",?\s*\bto the best of (?:our|my) knowledge,?\s*", re.I)
+SEC_REL = re.compile(
+    r",?\s*\bas\s+(?:discussed|noted|mentioned|shown|described|explained|argued|seen|stated|outlined|indicated|"
+    r"detailed|documented)\s+(?:earlier|above|before|previously|below|later)"
+    r"(?:\s+in\s+the\s+(?:paper|text|section|chapter))?\s*,?", re.I)
+ABOVE_BELOW = re.compile(r"\s*\((?:see\s+)?(?:above|below)\)", re.I)
+
+META_DROP = [re.compile(p, re.I) for p in [
+    r"\b(?:this|the present|the current|our|my)\s+(?:paper|article|chapter|thesis|manuscript|essay|dissertation|"
+    r"research paper)\b",
+    r"^[^.]{0,60}\b(?:this|the present|the current|our|my)\s+(?:study|work|research|analysis|survey|review|"
+    r"contribution|report)\b",
+    r"\b(?:rest|remainder)\s+of\s+(?:this|the)\s+(?:paper|article|study|chapter|thesis|work|section)\b",
+    r"\b(?:is|are)\s+(?:organi[sz]ed|structured|laid out|arranged|divided)\s+as follows\b",
+    r"\b(?:purpose|aim|objective|goal|focus|motivation|contribution|novelty|scope|intent)\s+of\s+(?:this|the present|"
+    r"the current|our)\b",
+    r"\b(?:we|the authors?)\s+(?:thank|acknowledge)|\b(?:are|am)\s+grateful\b|\bhelpful\s+(?:comments|suggestions|"
+    r"discussions)\b|\bremaining\s+errors\b|\ball\s+errors\b|\bviews\s+expressed\b|\bconflicts?\s+of\s+interest\b",
+    r"\b(?:future\s+(?:research|work|studies|study)|further\s+research|left\s+for\s+(?:future|further))\b",
+    r"\bcontribut\w+\s+to\s+(?:the|this)\s+(?:existing\s+)?(?:literature|body\s+of|debate|growing)\b",
+    r"\bfills?\s+(?:a|this)\s+gap\b",
+    r"\bwe\s+(?:leave|defer)\b",
+    r"\b(?:in|see|refer to|turn to|discussed in|described in|presented in|reported in)\s+the\s+(?:next|following|"
+    r"previous|preceding|subsequent|last|earlier|above|below|same)\s+(?:section|sections|chapter|subsection)\b",
+    r"^(?:(?:In|Within)\s+[^,]{0,40},\s*)?(?:we|I)\s+(?:then\s+|also\s+|first\s+|next\s+|finally\s+)?"
+    r"(?:examine|investigate|explore|analy[sz]e|study|contribute|thank|acknowledge|are grateful|would like|"
+    r"organi[sz]e|proceed|turn to|begin|start|conclude by|outline|review|summari[sz]e|present|discuss|introduce|"
+    r"describe|extend|revisit|ask|address|focus|aim|seek|try|propose to|hope|wish|leave|document)\b",
+    r"^(?:Key\s?words?|Mots[- ]cl[ée]s|JEL(?:\s+(?:classification|codes?))?|Abstract|Acknowledg\w+)\s*[:.]",
+]]
+AVAIL = re.compile(r"\b(?:available|accessible|retrieved|accessed|downloaded|found|published|posted|hosted)\s+(?:online\s+)?(?:at|on|from|via)\b|\b(?:visit|website|webpage|web site|homepage)\b", re.I)
+FIRST_PERSON_ALL = re.compile(r"^(?:(?:In|Within)\s+[^,]{0,60},\s*)?(?:We|I|Our|My)\b")
+DANGLING_END = re.compile(
+    r"\b(?:is|are|was|were|with|of|by|and|or|which|that|as|the|a|an|in|to|from|than|like|per|following|see|"
+    r"cf|e\.g|i\.e)\s*[.!?]?$", re.I)
+CAPTION_START = re.compile(
+    r"^\s*(?:Tables?|Figures?|Figs?\.|Charts?|Graphs?|Panels?|Exhibits?|Maps?|Box)\s+[A-Z]?\d+[A-Za-z]?\s*[.:)\-–—]")
+SOURCE_START = re.compile(r"^\s*(?:Sources?|Notes?|Source\(s\)|Sources?\s+and\s+notes?)\s*:")
+KEYWORD_START = re.compile(r"^\s*(?:Key\s?words?|Mots[- ]cl[ée]s|JEL(?:\s+(?:classification|codes?))?)\s*[:.]", re.I)
+
+# ---- numbering ---------------------------------------------------------------
+LIST_MARK = re.compile(
+    r"^(?:\d{1,2}[.)]|\(\d{1,2}\)|\([a-z]\)|\((?:i{1,3}|iv|v|vi{0,3}|ix|x)\)|[a-z][.)]|[•▪◦●■▶►\-–—])\s+(?=[A-Za-z\"“(])")
+HEAD_NUM = re.compile(
+    r"^(?:\d{1,2}(?:\.\d{1,2}){1,3}\.?|\d{1,2}|[IVXL]{1,5}\.|[A-H]\.|[A-H](?:\.\d{1,2})+\.?)\s+(?=[A-ZÀ-Ý])")
+APP_HEAD = re.compile(r"^(?:Appendix|Annex|Appendice|Annexe)\s+[A-Z0-9]{1,3}[.:\-—]\s*(?=\S)", re.I)
+EQ_NUM_END = re.compile(r"\s*\(\s*\d{1,2}(?:\.\d{1,2})?[a-z]?\s*\)\s*$")
+INLINE_ENUM = re.compile(r"(?<=[\s:;,])\((?:[ivx]{1,4}|[a-h])\)\s+(?=[A-Za-z])")
+MATHCH = re.compile(r"[=+−×÷∑∏∫√∞≈≠≤≥±∂∇∈∀∃αβγδεθλμπσφωΔΣΩ^_]")
+
+
+def strip_numbering(lines):
+    out, prev_ok = [], True
+    for l in lines:
+        s = l.strip()
+        if not s:
+            out.append(l)
+            prev_ok = True
+            continue
+        new, stripped = s, False
+        if prev_ok:
+            m = LIST_MARK.match(s)
+            if m:
+                new, stripped = s[m.end():], True
+            elif len(s) <= 110 and not re.search(r"[.!?;,]$", s):
+                m = HEAD_NUM.match(s)
+                if m:
+                    new, stripped = s[m.end():], True
+            m2 = APP_HEAD.match(new)
+            if m2:
+                new, stripped = new[m2.end():], True
+        out.append(new)
+        prev_ok = stripped or bool(re.search(r"[.!?:]$", s))
+    return out
+
+
+# ---- sentence / paragraph pipeline ---------------------------------------------
+ABBR = ["e.g.", "i.e.", "et al.", "vs.", "cf.", "Fig.", "Figs.", "No.", "Eq.", "Eqs.", "pp.", "p.", "Mr.", "Dr.",
+        "U.S.", "approx.", "resp.", "viz.", "Inc.", "Ltd.", "Co.", "St.", "Prof.", "Sec.", "Vol.", "ed.", "eds.", "ch."]
+
+
+def split_sentences(t):
+    for ab in ABBR:
+        t = re.sub(r"(?<![A-Za-z])" + re.escape(ab), lambda m: m.group(0).replace(".", "\uE001"), t)
+    parts = re.split(r"(?<=[.!?])\s+(?=[A-ZÀ-Ý“\"'(\[])", t)
+    return [p.replace("\uE001", ".") for p in parts]
+
+
+def tidy(t):
+    t = re.sub(r"\(\s*[,;:]?\s*\)", "", t)
+    t = re.sub(r"\[\s*[,;:]?\s*\]", "", t)
+    t = re.sub(r"\s+([,.;:!?])", r"\1", t)
+    t = re.sub(r"([,;:])\s*([.])", r"\2", t)
+    t = re.sub(r",\s*,", ",", t)
+    t = re.sub(r"\(\s+", "(", t)
+    t = re.sub(r"\s+\)", ")", t)
+    t = re.sub(r"[ \t]{2,}", " ", t)
+    return t.strip(" ,;:")
+
+
+def is_prose(p):
+    w = words(p)
+    if w < 8 or alpha_ratio(p) < 0.60:
+        return False
+    return len(MATHCH.findall(p)) / w < 0.15
+
+
+def scrub_sentence(s, a):
+    s = s.strip()
+    if not s:
+        return None
+    if not a.keep_numbering and (TBL_START.match(s) or ROADMAP_SEC.search(s)):
+        return None
+    orig, changed = s, False
+    url_removed = False
+    if not a.keep_links:
+        s2 = URL_RE.sub("", s)
+        url_removed, s = s2 != s, s2
+    if not a.keep_numbering:
+        s = strip_refs(s)
+        s = INLINE_ENUM.sub("", s)
+    if not a.keep_citations:
+        s = strip_parenthetical(s)
+        r = strip_narrative(s)
+        if r is None:
+            return None
+        s = r
+    if not a.keep_meta:
+        s = BEST_KNOWLEDGE.sub(" ", s)
+        s = SEC_REL.sub("", s)
+        s = ABOVE_BELOW.sub("", s)
+        for pat in LEAD_STRIPS:
+            s = pat.sub("", s, count=1)
+            s = cap(s)
+        if any(p.search(s) for p in META_DROP):
+            return None
+        if a.strict_meta and FIRST_PERSON_ALL.match(s):
+            return None
+    s = tidy(s)
+    changed = s != orig.strip()
+    if not s:
+        return None
+    if url_removed and (AVAIL.search(s) or words(s) < 8 or re.search(r"\b(?:at|on|via|from|through|and)\s*[.]?$", s)):
+        return None
+    s = cap(s)
+    if changed and (words(s) < 4 or DANGLING_END.search(s)):
+        return None
+    return s
+
+
+def scrub_paragraph(p, a):
+    """Returns cleaned paragraph ('' = drop)."""
+    ns = re.sub(r"\s", "", p)
+    if ns and words(p) >= 5 and "=" not in p and sum(c.isdigit() for c in ns) / len(ns) > 0.30:
+        return ""                                                            # numeric table rows
+    if not a.keep_numbering and (CAPTION_START.match(p) or SOURCE_START.match(p)) and words(p) < 80:
+        return ""
+    if not a.keep_meta and KEYWORD_START.match(p):
+        return ""
+    out = []
+    for ln in p.split("\n"):
+        if is_prose(ln):
+            sents = [scrub_sentence(x, a) for x in split_sentences(ln)]
+            ln = " ".join(x for x in sents if x)
+        else:
+            if not a.keep_links:
+                ln = tidy(URL_RE.sub("", ln))
+            if not a.keep_numbering:
+                ln = EQ_NUM_END.sub("", ln)
+        if ln.strip():
+            out.append(ln.strip())
+    res = "\n".join(out)
+    return "" if words(res) < 3 and not re.search(r"[A-Za-z]{4}", res) else res
+
+
+# --------------------------------------------------------------------------
 # Per-page processing
 # --------------------------------------------------------------------------
 def process_page(text, st, a, hf_set, par_seen):
@@ -314,6 +708,10 @@ def process_page(text, st, a, hf_set, par_seen):
     if st["first"] and not a.keep_authors:
         kept = strip_front_matter(kept)
 
+    # 5b) section numbers / list markers ("2.2. Data" -> "Data")
+    if not a.keep_numbering:
+        kept = strip_numbering(kept)
+
     # 6) paragraph-level clean-up
     paras = [p for p in re.split(r"\n\s*\n", "\n".join(kept)) if p.strip()]
     out = []
@@ -327,6 +725,9 @@ def process_page(text, st, a, hf_set, par_seen):
                 continue
         pl = unwrap(pl)
         para = "\n".join(x.strip() for x in pl)
+        para = scrub_paragraph(para, a)                             # citations, links, paper phrases, numbering
+        if not para:
+            continue
         if words(para) >= 25:                                       # repeated abstracts / duplicate paragraphs
             k = sha(re.sub(r"[^a-z0-9]", "", para.lower()))
             if k in par_seen:
@@ -479,6 +880,14 @@ def main():
                     help="global = duplicate paragraphs are removed across ALL files")
     ap.add_argument("--merge-pages", action="store_true", help="output one record per document")
     ap.add_argument("--keep-authors", action="store_true", help="do not strip author/affiliation block")
+    ap.add_argument("--keep-citations", action="store_true", help="do not remove in-text citations")
+    ap.add_argument("--keep-links", action="store_true", help="do not remove URLs / DOIs / e-mails")
+    ap.add_argument("--keep-numbering", action="store_true",
+                    help="keep section numbers, list markers, equation numbers, table/figure refs")
+    ap.add_argument("--keep-meta", action="store_true",
+                    help="keep 'this paper...' / roadmap / acknowledgement style sentences")
+    ap.add_argument("--strict-meta", action="store_true",
+                    help="also drop every sentence whose subject is 'we' / 'our' / 'I'")
     a = ap.parse_args()
 
     root = Path(a.dir).resolve()
